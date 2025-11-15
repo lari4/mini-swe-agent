@@ -612,3 +612,198 @@ Please try a different command that produces less output.
 - Very basic feedback mechanism
 
 ---
+
+## Error Handling Prompts
+
+Error handling prompts are shown to the agent when it produces malformed responses or violates the expected format. These prompts guide the agent back to the correct behavior.
+
+### 4.1 Standard Format Error Template (Default/Mini/GitHub Configs)
+
+**Purpose:** Informs the agent when it fails to provide exactly one bash command. Includes instructions on how to fix the issue and provides proper formatting examples.
+
+**Location:**
+- `src/minisweagent/config/default.yaml`
+- `src/minisweagent/config/mini.yaml`
+- `src/minisweagent/config/mini_no_temp.yaml`
+- `src/minisweagent/config/github_issue.yaml`
+
+**Template Variables:**
+- `{{actions|length}}` - Number of bash code blocks found in the response
+
+**Prompt:**
+```jinja2
+Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+Else, please format your response exactly as follows:
+
+<response_example>
+Here are some thoughts about why you want to perform the action.
+
+```bash
+<action>
+```
+</response_example>
+
+Note: In rare cases, if you need to reference a similar format in your command, you might have
+to proceed in two steps, first writing TRIPLEBACKTICKSBASH, then replacing them with ```bash.
+```
+
+**Additional Notes:**
+- Shows how many actions were found (helps agent understand the error)
+- Reminds about completion command
+- Provides clear formatting example
+- Includes workaround for edge cases involving backticks in commands
+
+---
+
+### 4.2 SWE-bench Format Error Template
+
+**Purpose:** Simplified format error message for SWE-bench tasks. More concise than the default template.
+
+**Location:**
+- `src/minisweagent/config/extra/swebench.yaml`
+- `src/minisweagent/config/extra/swebench_roulette.yaml`
+
+**Template Variables:**
+- `{{actions|length}}` - Number of bash code blocks found in the response
+
+**Prompt:**
+```jinja2
+Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.
+
+Please format your action in triple backticks as shown in <response_example>.
+
+<response_example>
+Here are some thoughts about why you want to perform the action.
+
+```bash
+<action>
+```
+</response_example>
+
+If you have completed your assignment, please consult the first message about how to
+submit your solution (you will not be able to continue working on this task after that).
+```
+
+**Additional Notes:**
+- More concise than the default template
+- Refers back to initial instructions for submission
+- Used in high-stakes evaluation contexts
+
+---
+
+### 4.3 Minimal Default Format Error Template (Python Code)
+
+**Purpose:** Minimal format error message defined in Python code as a fallback.
+
+**Location:** `src/minisweagent/agents/default.py:26`
+
+**Template Variables:** None
+
+**Prompt:**
+```python
+"Please always provide EXACTLY ONE action in triple backticks."
+```
+
+**Additional Notes:**
+- Very basic error message
+- No guidance on how to fix
+- Only used when no configuration file is loaded
+
+---
+
+## Timeout Prompts
+
+Timeout prompts inform the agent when a command execution has exceeded the time limit and been terminated. These help the agent understand what happened and choose alternative approaches.
+
+### 5.1 Default Timeout Template (Python Code)
+
+**Purpose:** Notifies the agent that a command timed out and provides the partial output that was captured before termination.
+
+**Location:** `src/minisweagent/agents/default.py:21-24`
+
+**Template Variables:**
+- `{{action['action']}}` - The command that timed out
+- `{{output}}` - Partial output captured before timeout
+
+**Prompt:**
+```python
+"The last command <command>{{action['action']}}</command> timed out and has been killed.\n"
+"The output of the command was:\n <output>\n{{output}}\n</output>\n"
+"Please try another command and make sure to avoid those requiring interactive input."
+```
+
+**Additional Notes:**
+- Shows which command timed out
+- Provides partial output if available
+- Warns against interactive commands
+- Used across all configurations (can be overridden but isn't in current configs)
+
+---
+
+### 5.2 Timeout Configuration Settings
+
+**Configuration:** Timeout duration is set in environment configuration, not in prompts.
+
+**Location:** `src/minisweagent/config/extra/swebench.yaml`
+
+**Setting:**
+```yaml
+environment:
+  timeout: 60
+```
+
+**Additional Notes:**
+- Default timeout is 60 seconds for SWE-bench
+- Other configs don't specify timeout (use system defaults)
+- Timeout applies to each individual command execution
+- After timeout, the `timeout_template` prompt is sent to the agent
+
+---
+
+## Summary
+
+### Prompt Categories Overview
+
+| Category | Purpose | When Used |
+|----------|---------|-----------|
+| **System Prompts** | Define agent role and behavioral rules | Once at start of conversation |
+| **Instance Prompts** | Provide task description and workflow | Once after system prompt |
+| **Action/Observation** | Format command execution results | After each command execution |
+| **Error Handling** | Guide agent when format is incorrect | When agent response is malformed |
+| **Timeout** | Inform about command timeouts | When command exceeds time limit |
+
+### Configuration Comparison
+
+| Config | Use Case | Key Features |
+|--------|----------|--------------|
+| **default.yaml** | General purpose | Balanced prompts, no cost limit |
+| **mini.yaml** | Interactive development | Same as default, confirmation mode, $3 limit |
+| **mini_no_temp.yaml** | Testing variations | Same as mini, no temperature setting |
+| **github_issue.yaml** | GitHub automation | Simplified prompts, Docker environment |
+| **swebench.yaml** | Benchmark evaluation | Most detailed, 250 step limit, git submission |
+| **swebench_roulette.yaml** | Model comparison | Same as swebench, alternating models |
+
+### Template Variables Reference
+
+| Variable | Description | Example Value |
+|----------|-------------|---------------|
+| `{{task}}` | User's task description | "Fix the bug in login function" |
+| `{{system}}` | Operating system | "Linux", "Darwin" |
+| `{{release}}` | OS release | "5.4.0-42-generic" |
+| `{{version}}` | OS version string | "#46-Ubuntu SMP" |
+| `{{machine}}` | Machine architecture | "x86_64" |
+| `{{output.returncode}}` | Command exit code | 0, 1, 127, etc. |
+| `{{output.output}}` | Command stdout/stderr | Command output text |
+| `{{actions\|length}}` | Number of bash blocks found | 0, 1, 2, etc. |
+| `{{action['action']}}` | The command that was executed | "ls -la" |
+| `{{working_dir}}` | Working directory path | "/testbed" |
+
+---
+
+**Document Version:** 1.0
+**Last Updated:** 2025-11-15
+**Application:** mini-swe-agent
+
+---
