@@ -116,3 +116,206 @@ This document describes all agent execution pipelines, workflows, and data flows
 4. Template variables include: task, system info, environment vars, model stats
 
 ---
+
+## 2. Query-Execute-Observe Loop
+
+**Purpose:** The core step-by-step interaction loop where the agent queries the model, parses the response, executes the action, and observes the result.
+
+**Location:** `src/minisweagent/agents/default.py` - `step()`, `query()`, `get_observation()`, `parse_action()`, `execute_action()` methods
+
+**Pipeline Diagram:**
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│                         STEP() CALLED                            │
+└──────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                       QUERY PHASE                                │
+│  ┌────────────────────────────────────────────────────────────┐ │
+│  │  1. Check Limits:                                          │ │
+│  │     - step_limit > 0 AND n_calls >= step_limit?           │ │
+│  │       → Raise LimitsExceeded                              │ │
+│  │     - cost_limit > 0 AND cost >= cost_limit?              │ │
+│  │       → Raise LimitsExceeded                              │ │
+│  │                                                            │ │
+│  │  2. Query Model:                                           │ │
+│  │     response = model.query(messages)                       │ │
+│  │                                                            │ │
+│  │  3. Add ASSISTANT message:                                 │ │
+│  │     messages.append({                                      │ │
+│  │       "role": "assistant",                                 │ │
+│  │       "content": response["content"],                      │ │
+│  │       "extra": response.get("extra", {})                   │ │
+│  │     })                                                      │ │
+│  └────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                 ┌────────────────────────┐
+                 │  Response Dictionary:  │
+                 │  {                     │
+                 │    "content": str,     │
+                 │    "extra": {...}      │
+                 │  }                     │
+                 └────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                      PARSE ACTION PHASE                          │
+│  ┌────────────────────────────────────────────────────────────┐ │
+│  │  1. Extract bash code blocks using regex:                  │ │
+│  │     Pattern: r"```bash\s*\n(.*?)\n```"                    │ │
+│  │     Flags: re.DOTALL (multiline matching)                  │ │
+│  │                                                            │ │
+│  │  2. Validate count:                                        │ │
+│  │     - If exactly 1 action found:                           │ │
+│  │       → Continue to execution                              │ │
+│  │     - Otherwise (0 or 2+):                                 │ │
+│  │       → Raise FormatError with format_error_template       │ │
+│  │                                                            │ │
+│  │  3. Create action dict:                                    │ │
+│  │     action = {                                             │ │
+│  │       "action": extracted_command,                         │ │
+│  │       **response  # Includes "content" and "extra"         │ │
+│  │     }                                                       │ │
+│  └────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                 ┌────────────────────────┐
+                 │  Action Dictionary:    │
+                 │  {                     │
+                 │    "action": str,      │
+                 │    "content": str,     │
+                 │    "extra": {...}      │
+                 │  }                     │
+                 └────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                     EXECUTE ACTION PHASE                         │
+│  ┌────────────────────────────────────────────────────────────┐ │
+│  │  1. Try: Execute command                                   │ │
+│  │     output = env.execute(action["action"])                 │ │
+│  │     → Returns: {"output": str, "returncode": int}          │ │
+│  │                                                            │ │
+│  │  2. Catch subprocess.TimeoutExpired:                       │ │
+│  │     - Extract partial output if available                  │ │
+│  │     - Render timeout_template                              │ │
+│  │     - Raise ExecutionTimeoutError(timeout_message)         │ │
+│  │                                                            │ │
+│  │  3. Catch TimeoutError:                                    │ │
+│  │     - Render timeout_template with empty output            │ │
+│  │     - Raise ExecutionTimeoutError(timeout_message)         │ │
+│  │                                                            │ │
+│  │  4. Check for completion signal:                           │ │
+│  │     has_finished(output)                                   │ │
+│  │     - If first line is completion signal:                  │ │
+│  │       → Raise Submitted(remaining_output)                  │ │
+│  │                                                            │ │
+│  │  5. Return output dict                                     │ │
+│  └────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                 ┌────────────────────────┐
+                 │  Output Dictionary:    │
+                 │  {                     │
+                 │    "output": str,      │
+                 │    "returncode": int   │
+                 │  }                     │
+                 └────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                    OBSERVATION PHASE                             │
+│  ┌────────────────────────────────────────────────────────────┐ │
+│  │  1. Render action_observation_template:                    │ │
+│  │     - If output.length < 10,000 chars:                     │ │
+│  │       → Show full output                                   │ │
+│  │     - If output.length >= 10,000 chars:                    │ │
+│  │       → Show warning                                       │ │
+│  │       → Show first 5,000 chars                             │ │
+│  │       → Show elided char count                             │ │
+│  │       → Show last 5,000 chars                              │ │
+│  │                                                            │ │
+│  │  2. Add USER message:                                      │ │
+│  │     messages.append({                                      │ │
+│  │       "role": "user",                                      │ │
+│  │       "content": observation_message                       │ │
+│  │     })                                                      │ │
+│  │                                                            │ │
+│  │  3. Return output dict                                     │ │
+│  └────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                 ┌────────────────────────┐
+                 │  STEP COMPLETE         │
+                 │  Loop continues...     │
+                 └────────────────────────┘
+```
+
+**Data Flow:**
+
+### Phase 1: Query
+**Input:** `messages` (list of message dicts)
+**Output:** `response` dict
+```python
+{
+    "content": "THOUGHT: ...\n\n```bash\nls -la\n```",
+    "extra": {
+        "response": {...}  # Raw API response
+    }
+}
+```
+
+### Phase 2: Parse Action
+**Input:** `response` dict
+**Output:** `action` dict
+```python
+{
+    "action": "ls -la",           # Extracted command
+    "content": "THOUGHT: ...",     # Original response content
+    "extra": {...}                 # Propagated from response
+}
+```
+
+### Phase 3: Execute Action
+**Input:** `action["action"]` (str)
+**Output:** `output` dict
+```python
+{
+    "output": "total 24\ndrwxr-xr-x ...",  # stdout + stderr combined
+    "returncode": 0                         # Exit code
+}
+```
+
+### Phase 4: Observation
+**Input:** `output` dict
+**Output:** `observation` message added to messages list
+```xml
+<returncode>0</returncode>
+<output>
+total 24
+drwxr-xr-x ...
+</output>
+```
+
+**Completion Signals:**
+The agent checks for these signals in the first line of command output:
+- `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+- `MINI_SWE_AGENT_FINAL_OUTPUT`
+
+When found, raises `Submitted` exception with remaining output as the submission.
+
+**Behavioral Notes:**
+1. Each step is atomic - one query, one action, one observation
+2. Commands are executed in a subshell (no persistent state)
+3. Environment variables and directory changes don't persist between commands
+4. Output truncation prevents context window overflow
+5. Regex parsing requires exact format: backticks, "bash" language identifier, newlines
+
+---
