@@ -503,3 +503,112 @@ You cannot continue working (reading, editing, testing) in any way on this task 
 **Additional Notes:** This is only used when no configuration file is loaded.
 
 ---
+
+## Action/Observation Prompts
+
+Action/Observation prompts format the results of command execution and present them back to the agent. These prompts are crucial for providing clear feedback to the AI about what happened after executing a command.
+
+### 3.1 Standard Action/Observation Template
+
+**Purpose:** Formats command execution results with return code and output. Handles long outputs by truncating them and providing head/tail snippets.
+
+**Location:**
+- `src/minisweagent/config/default.yaml`
+- `src/minisweagent/config/mini.yaml`
+- `src/minisweagent/config/mini_no_temp.yaml`
+- `src/minisweagent/config/github_issue.yaml`
+- `src/minisweagent/config/extra/swebench.yaml`
+- `src/minisweagent/config/extra/swebench_roulette.yaml`
+
+**Template Variables:**
+- `{{output.returncode}}` - The exit code of the executed command
+- `{{output.output}}` - The stdout/stderr output of the command
+
+**Prompt:**
+```jinja2
+<returncode>{{output.returncode}}</returncode>
+{% if output.output | length < 10000 -%}
+<output>
+{{ output.output -}}
+</output>
+{%- else -%}
+<warning>
+The output of your last command was too long.
+Please try a different command that produces less output.
+If you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.
+If you're using grep or find and it produced too much output, you can use a more selective search pattern.
+If you really need to see something from the full command's output, you can redirect output to a file and then search in that file.
+</warning>
+{%- set elided_chars = output.output | length - 10000 -%}
+<output_head>
+{{ output.output[:5000] }}
+</output_head>
+<elided_chars>
+{{ elided_chars }} characters elided
+</elided_chars>
+<output_tail>
+{{ output.output[-5000:] }}
+</output_tail>
+{%- endif -%}
+```
+
+**Additional Notes:**
+- If output is less than 10,000 characters, shows full output
+- If output exceeds 10,000 characters:
+  - Shows warning about output length
+  - Displays first 5,000 characters
+  - Shows count of elided characters
+  - Displays last 5,000 characters
+- This prevents context overflow and encourages more targeted commands
+
+**Behavior Examples:**
+
+Short output (< 10,000 chars):
+```xml
+<returncode>0</returncode>
+<output>
+Hello World
+</output>
+```
+
+Long output (> 10,000 chars):
+```xml
+<returncode>0</returncode>
+<warning>
+The output of your last command was too long.
+Please try a different command that produces less output.
+...
+</warning>
+<output_head>
+[first 5000 characters]
+</output_head>
+<elided_chars>
+15234 characters elided
+</elided_chars>
+<output_tail>
+[last 5000 characters]
+</output_tail>
+```
+
+---
+
+### 3.2 Minimal Default Action/Observation Template (Python Code)
+
+**Purpose:** Minimal observation template defined in Python code as a fallback.
+
+**Location:** `src/minisweagent/agents/default.py:27`
+
+**Template Variables:**
+- `{{output}}` - The command output (raw)
+
+**Prompt:**
+```python
+"Observation: {{output}}"
+```
+
+**Additional Notes:**
+- No formatting or truncation
+- Only used when no configuration file is loaded
+- Very basic feedback mechanism
+
+---
